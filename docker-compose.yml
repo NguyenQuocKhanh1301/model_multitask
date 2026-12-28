@@ -1,0 +1,19 @@
+version: "3.9"
+
+services:
+  streamlit:
+    build: .
+    container_name: ear-ai-demo
+
+    restart: unless-stopped
+
+    ports:
+      - "8052:8052"
+
+    volumes:
+      - .:/app
+      - /mnt/mmlab2024nas/khanhnq/check_point_deeplabv3:/mnt/mmlab2024nas/khanhnq/check_point_deeplabv3
+      - ./res_image:/app/res_image
+
+    environment:
+      - PYTHONUNBUFFERED=1

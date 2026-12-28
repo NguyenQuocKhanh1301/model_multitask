@@ -1,6 +1,12 @@
 # **MULTITASK MODEL IN THE DIAGNOSIS OF MIDDLE EAR DIEASE**
 ## **WORK SUMMARY**
  Using backbone DEEPLABV3-RESNET101, multitask learning models allow for the simultaneous optimization of multiple prediction tasks on the same backbone architecture. In my work is classification and segmentation of middle ear diseases.
+
+<p align="center">
+  <img src="./Image/architecture.png" alt="Multitask model architecture: DeepLabV3-ResNet101 backbone with classification and segmentation heads" width="900">
+</p>
+<p align="center"><em>Figure 1: The proposed multitask architecture (DeepLabV3-ResNet101 backbone with classification and segmentation heads).</em></p>
+
 ## **Installation**
 Ensure you are using **Python 3.10**. \
 If you not install follow this to install:  [Python 3.10](https://www.python.org/downloads/release/python-3100/) or create virtual environment with anaconda:

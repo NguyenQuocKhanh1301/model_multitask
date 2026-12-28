@@ -23,6 +23,27 @@ palette = {
 }
 
 
+def parse_dataset_row(line):
+    """Parse ``image filename<TAB>label`` rows safely.
+
+    Filenames may contain spaces, so splitting on a literal space is invalid.
+    """
+    row = line.strip()
+    if not row:
+        raise ValueError("Empty dataset row")
+
+    fields = row.rsplit("\t", 1)
+    if len(fields) != 2:
+        # Backward-compatible fallback for whitespace-delimited lists where
+        # the label is the final field and the filename can contain spaces.
+        fields = row.rsplit(None, 1)
+    if len(fields) != 2:
+        raise ValueError(f"Invalid dataset row: {line!r}")
+
+    name, label = fields
+    return name.strip(), int(label.strip())
+
+
 def rgb_to_mask(rgb_image):
     """
     Convert  RGB image to 1-channel mask image (Class ID).
@@ -51,17 +72,16 @@ class CustomDataset(torch.utils.data.Dataset):
         self.idx = []
         
         if augment:
-            Image_path = Config.PATH_DATA_AUGMENTATION + 'Images'
-            Mask_path = Config.PATH_DATA_AUGMENTATION + 'Mask_semantic'
+            Image_path = os.path.join(Config.PATH_DATA_AUGMENTATION, 'Images')
+            Mask_path = os.path.join(Config.PATH_DATA_AUGMENTATION, 'Mask_semantic')
             with open(root, 'r') as f:
                 path = f.readlines()
             self.ids = [i.strip(" ") for i in path]        
             
             for i in self.ids:
-                name = i.split(' ')[0]
-                label = int(i.split(' ')[1])
-                name_mask = name.split('.')[0] + '.png'
-                mask_file = Mask_path + '/' + name_mask
+                name, label = parse_dataset_row(i)
+                name_mask = os.path.splitext(name)[0] + '.png'
+                mask_file = os.path.join(Mask_path, name_mask)
                 # check existence of mask file
                 self.idx.append({
                     'image_path': os.path.join(Image_path, name),
@@ -71,17 +91,16 @@ class CustomDataset(torch.utils.data.Dataset):
                 })
         
         elif self.train:
-            Image_path = Config.PATH_DATA_TRAIN + 'Images'
-            Mask_path = Config.PATH_DATA_TRAIN + 'Mask_semantic'
+            Image_path = os.path.join(Config.PATH_DATA_TRAIN, 'Images')
+            Mask_path = os.path.join(Config.PATH_DATA_TRAIN, 'Mask_semantic')
             with open(root, 'r') as f:
                 path = f.readlines()
             self.ids = [i.strip(" ") for i in path]        
             
             for i in self.ids:
-                name = i.split(' ')[0]
-                label = int(i.split(' ')[1])
-                name_mask = name.split('.')[0] + '.png'
-                mask_file = Mask_path + '/' + name_mask
+                name, label = parse_dataset_row(i)
+                name_mask = os.path.splitext(name)[0] + '.png'
+                mask_file = os.path.join(Mask_path, name_mask)
                 # check existence of mask file
                 self.idx.append({
                     'image_path': os.path.join(Image_path, name),
@@ -89,19 +108,28 @@ class CustomDataset(torch.utils.data.Dataset):
                     'label': label,
                     'name' : name
                 })
-        else: # for test 
-            Image_path = Config.PATH_DATA_TEST + 'Images'
-            Mask_path = Config.PATH_DATA_TEST + 'Mask_semantic'
+        else: # for test
+            # Support both layouts:
+            #   <PATH_DATA_TEST>/Images/<name>  + <PATH_DATA_TEST>/Mask_semantic/<name>.png
+            #   <PATH_DATA_TEST>/<name>        (images only, e.g. external data)
+            test_root = Config.PATH_DATA_TEST.rstrip('/\\')
+            image_subdir = os.path.join(test_root, 'Images')
+            if os.path.isdir(image_subdir):
+                Image_path = image_subdir
+                Mask_path = os.path.join(test_root, 'Mask_semantic')
+            else:
+                Image_path = test_root
+                mask_subdir = os.path.join(test_root, 'Mask_semantic')
+                Mask_path = mask_subdir if os.path.isdir(mask_subdir) else None
+
             with open(root, 'r') as f:
                 path = f.readlines()
-            self.ids = [i.strip(" ") for i in path]        
-            
+            self.ids = [i.strip(" ") for i in path]
+
             for i in self.ids:
-                name = i.split(' ')[0]
-                label = int(i.split(' ')[1])
-                name_mask = name.split('.')[0] + '.png'
-                mask_file = Mask_path + '/' + name_mask
-                # check existence of mask file
+                name, label = parse_dataset_row(i)
+                name_mask = os.path.splitext(name)[0] + '.png'
+                mask_file = os.path.join(Mask_path, name_mask) if Mask_path else None
                 self.idx.append({
                     'image_path': os.path.join(Image_path, name),
                     'mask_path': mask_file,
@@ -121,9 +149,14 @@ class CustomDataset(torch.utils.data.Dataset):
         # Read original image
         img = Image.open(image_path).convert("RGB")
 
-        # 2. Read mask RGB and convert to mask id
-        mask_rgb = Image.open(mask_path).convert("RGB")
-        mask_id = rgb_to_mask(mask_rgb)
+        # 2. Read mask RGB and convert to mask id. External images may not
+        # include masks, so use an all-background target for inference metrics.
+        if mask_path and os.path.isfile(mask_path):
+            mask_rgb = Image.open(mask_path).convert("RGB")
+            mask_id = rgb_to_mask(mask_rgb)
+        else:
+            with Image.open(image_path) as source_img:
+                mask_id = np.zeros((source_img.height, source_img.width), dtype=np.int64)
         
         img, mask = self.transforms(img, mask_id)
         cls_label = torch.tensor(cls_label, dtype=torch.long)

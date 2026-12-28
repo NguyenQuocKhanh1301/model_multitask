@@ -3,4 +3,5 @@ __pycache__
 prompt.py
 res_image
 ablation
+app_demo
 demo.py

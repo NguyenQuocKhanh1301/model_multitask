@@ -3,6 +3,7 @@ import os
 import torch
 import matplotlib.pyplot as plt
 import cv2
+import pandas as pd
 
 from sklearn.metrics import accuracy_score, f1_score
 from torchvision import tv_tensors
@@ -32,6 +33,14 @@ def get_transform():
         tv_tensors.Image: torch.float32,
         tv_tensors.Mask: torch.int64,
     }, scale=False))
+    tmf.append(T.ToPureTensor())
+    return T.Compose(tmf)
+
+def get_transform_infer():
+    tmf = []
+    tmf.append(T.Resize((224, 224), interpolation=T.InterpolationMode.BILINEAR))
+    tmf.append(T.ToImage())
+    tmf.append(T.ToDtype({tv_tensors.Image: torch.float32}, scale=True)) 
     tmf.append(T.ToPureTensor())
     return T.Compose(tmf)
 
@@ -80,6 +89,9 @@ def run_inference(model, dataloader, device, output_dir):
     os.makedirs(output_dir, exist_ok=True)
 
     print(f"Run inferent và and save to: {output_dir}")
+    # Make file save prob
+    prob_res = os.path.join(output_dir, "prob_results.csv")
+    df_prob = pd.DataFrame(columns=["Image_Name", "Prediction","P_Normal_Right", "P_Normal_Left", "P_AOM", "P_COM", "POME"])
     total_iou, total_dice, accuracy_cls = 0, 0, 0
     dice_pc, iou_pc = [], []
     predicts, groundtruth = [], []
@@ -93,6 +105,8 @@ def run_inference(model, dataloader, device, output_dir):
 
             out_puts = model(images)
             seg_output, pred_cls, aux = out_puts['out'], out_puts['cls'], out_puts['aux']
+            probs = torch.softmax(out_puts['cls'], dim=1)
+            
             dice_mean, iou_mean, dice_per_class, iou_per_class = dice_iou_multiclass_from_logits(seg_output, targets, 4)
             
             total_iou += iou_mean
@@ -104,6 +118,7 @@ def run_inference(model, dataloader, device, output_dir):
             groundtruth.extend(cls_label.detach().cpu().numpy().tolist())
 
             preds = torch.argmax(seg_output, dim=1).cpu()
+            df_prob.append({"Image_Name": name[0], "Prediction": preds[0].item(), "P_Normal_Right": probs[0][1].item(), "P_Normal_Left": probs[0][2].item(), "P_AOM": probs[0][3].item(), "P_COM": probs[0][4].item(), "POME": probs[0][5].item()}, ignore_index=True)
 
             for i in range(images.shape[0]):
                 img_np = images[i].permute(1, 2, 0).cpu().numpy()
@@ -117,6 +132,8 @@ def run_inference(model, dataloader, device, output_dir):
                 # --- plot ---
                 Image.fromarray(pred_rgb).save(os.path.join(output_dir,"Images_res", f"pred_{name[i].split('.')[0]}.png"))
                 Image.fromarray(overlay).save(os.path.join(output_dir, "Images_res" ,f"overlay_{name[i].split('.')[0]}.png"))
+    # save df_prob to prob_res
+    df_prob.to_csv(prob_res, index=False)
     avg_iou = total_iou / len(dataloader)
     avg_dice = total_dice / len(dataloader)
     avg_dice_pc = np.nanmean(dice_pc, axis=0)
@@ -145,23 +162,25 @@ def run_inference(model, dataloader, device, output_dir):
 
 
 
-def inference_single_image(model, image_path, output_path, device='cpu'):
+def inference_single_image(model, image_path, output_path, gt = 1,  device='cpu'):
     
     model.eval()
-    name = image_path.split('/')[-1].split('.')[0]
-    
+    name = image_path.split('/')[-1]
+    prob_res = os.path.join(output_path, "prob_results.csv")
     
     img_pil = Image.open(image_path).convert("RGB")
     org_w, org_h = img_pil.size
     img = tv_tensors.Image(img_pil)
     
-    transform = get_transform()
+    transform = get_transform_infer()
 
     input_tensor = transform(img).unsqueeze(0).to(device)
+    rows = []
 
     with torch.no_grad():
         outputs = model(input_tensor)
         seg_output, pred_cls, aux = outputs['out'], outputs['cls'], outputs['aux']
+        probs = torch.softmax(outputs['cls'], dim=1)
         logits_up = F.interpolate(
             seg_output,
             size=(org_h, org_w),
@@ -169,22 +188,38 @@ def inference_single_image(model, image_path, output_path, device='cpu'):
             align_corners=False
         )
         pred_mask = torch.argmax(logits_up, dim=1).squeeze(0).cpu()
-    
+        predict_cls = torch.softmax(pred_cls, dim=1).argmax(dim=1).item()
+        row = pd.DataFrame([{
+         "Image_Name": name,
+         "Groundtruth": gt,
+         "Prediction": predict_cls,
+         "P_Normal_Right": probs[0][0].item(),
+         "P_Normal_Left": probs[0][1].item(),
+         "P_AOM": probs[0][2].item(),
+         "P_COM": probs[0][3].item(),
+         "P_OME": probs[0][4].item()
+    }])
     img_np = np.array(img_pil)
 
     mask_rgb = decode_segmap(pred_mask, MY_PALETTE)
     overlay_res = draw_polygon_overlay(img_np, pred_mask, MY_PALETTE)
 
     # Image.fromarray(mask_rgb).save(os.path.join(output_path, "Mask_semantic", f"{name}.png"))
-    Image.fromarray(overlay_res).save(os.path.join(output_path,  f"overlay_{name}.png"))
+    # Image.fromarray(overlay_res).save(os.path.join(output_path,  f"overlay_{name}.png"))
+    file_exists = os.path.isfile(prob_res)
+    row.to_csv(
+    prob_res,
+    mode="a",              # append thay vì overwrite
+    header=not file_exists, # chỉ ghi header nếu file chưa tồn tại
+    index=False)
 
 if __name__ == "__main__":
     # device = torch.device('cuda') if torch.cuda.is_available() else torch.device('cpu')
-    device =  torch.device('cpu')
-    one_image = False
+    device =  torch.device('cuda')
+    one_image = True
     # inferent for test set
     if  not one_image:
-        dataset_test = CustomDataset('/mnt/mmlab2024nas/khanhnq/Dataset/Test_set/test.txt', JointSegTransform(train=False), train = False)
+        dataset_test = CustomDataset('/mnt/mmlab2024nas/khanhnq/Dataset/Data_external/external.txt', JointSegTransform(train=False), train = False)
         
         data_loader_test = torch.utils.data.DataLoader(
             dataset_test,
@@ -192,7 +227,7 @@ if __name__ == "__main__":
             shuffle=False,
         )
         model = get_model(4, 5)
-        checkpoint_path = "/mnt/mmlab2024nas/khanhnq/check_point_deeplabv3/exp_c8/best_model.pth"
+        checkpoint_path = "/mnt/mmlab2024nas/khanhnq/check_point_deeplabv3/exp_c3/best_model.pth"
 
         checkpoint = torch.load(checkpoint_path, map_location=device)
 
@@ -200,21 +235,40 @@ if __name__ == "__main__":
 
         model.to(device)
         
-        path_save_res = '/home/khanhnq/Experiment/Mask_RCNN/Experimence/exp_c8'
+        path_save_res = '/home/khanhnq/Experiment/Mask_RCNN/Experimence/Save_prob/prob_results'
         os.makedirs(os.path.join(path_save_res, "Images_res"), exist_ok=True)
         run_inference(model, data_loader_test, device, path_save_res)
     else: # inference for per image
-        path_image = '/home/khanhnq/Experiment/Mask_RCNN/dataset/Image_test/PRF_091313_01.jpg'
-        
-        model = get_model(4,5)
-        checkpoint_path = "/mnt/mmlab2024nas/khanhnq/check_point_deeplabv3/log11/best_model.pth"
+        image_dir = '/mnt/mmlab2024nas/khanhnq/Dataset/Data_external/'
+        annotation_file = os.path.join(image_dir, 'external.txt')
+
+        model = get_model(4, 5)
+        checkpoint_path = "/mnt/mmlab2024nas/khanhnq/check_point_deeplabv3/exp_c3/best_model.pth"
 
         checkpoint = torch.load(checkpoint_path, map_location=device)
-
         model.load_state_dict(checkpoint['state_dict'])
-
         model.to(device)
-        
-        path_save_res = '/home/khanhnq/Experiment/Mask_RCNN/res_image'
-        inference_single_image(model, path_image, path_save_res, device)
-           
+
+        path_save_res = '/home/khanhnq/Experiment/Mask_RCNN/result_prob'
+        os.makedirs(path_save_res, exist_ok=True)
+
+        # external.txt format: <image_name> <ground_truth_label>
+        with open(annotation_file, 'r') as f:
+            for line_number, line in enumerate(f, start=1):
+                line = line.strip()
+                if not line:
+                    continue
+
+                try:
+                    image_name, gt = parse_dataset_row(line)
+                except (ValueError, IndexError) as exc:
+                    raise ValueError(
+                        f'Invalid row at {annotation_file}:{line_number}: {line!r}'
+                    ) from exc
+
+                image_path = os.path.join(image_dir, image_name)
+                if not os.path.isfile(image_path):
+                    print(f'Skip missing image: {image_path}')
+                    continue
+
+                inference_single_image(model, image_path, path_save_res, gt, device)
